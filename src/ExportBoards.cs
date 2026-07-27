@@ -242,6 +242,27 @@ foreach (var boardId in boardIds)
         }
         catch { }
 
+        // Blank/empty boards auto-open a "Templates" (new-whiteboard) dialog that covers the
+        // canvas. If a modal dialog is present, close it so we capture the clean blank board
+        // instead of the template picker.
+        try
+        {
+            var hasDialog = await page.EvaluateAsync<bool>(@"() => !!document.querySelector('[role=""dialog""], [class*=""templatePicker""], [class*=""TemplatePicker""]')");
+            if (hasDialog)
+            {
+                bool closed = false;
+                var closeBtn = page.Locator("[role='dialog'] button[aria-label*='Close' i], [role='dialog'] button[title*='Close' i], button[aria-label*='Close dialog' i]").First;
+                if (await closeBtn.CountAsync() > 0)
+                {
+                    try { await closeBtn.ClickAsync(new LocatorClickOptions { Timeout = 2000 }); closed = true; } catch { }
+                }
+                if (!closed) { try { await page.Keyboard.PressAsync("Escape"); } catch { } }
+                Console.Write("closed-dialog ");
+                await Task.Delay(600);
+            }
+        }
+        catch { }
+
         // Step 3: Wait for board to open — SVG count drops from ~60 to small, or canvas appears
         bool boardIsOpen = false;
         for (int tries = 0; tries < 80 && !boardIsOpen; tries++)
