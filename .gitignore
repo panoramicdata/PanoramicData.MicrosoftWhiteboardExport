@@ -1,0 +1,24 @@
+# Build output
+bin/
+obj/
+
+# Exported board data (your personal whiteboard content — never commit this)
+output/
+/output/
+**/output/
+
+# Playwright / browser profile (should live in your OS temp dir, but ignore locally too)
+wb-exporter-profile/
+.playwright/
+
+# IDE / OS
+.vs/
+.vscode/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+
+# Logs and scratch
+*.log
+/temp/
