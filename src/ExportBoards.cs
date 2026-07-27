@@ -217,16 +217,19 @@ foreach (var boardId in boardIds)
 
     try
     {
-        // Step 1: Ensure we're on the board picker
-        if (!page.Url.StartsWith("https://whiteboard.cloud.microsoft") || page.Url.Contains("wbid"))
+        // Navigate directly to the board by its canonical URL. Far more reliable than clicking
+        // picker cards: the picker is virtualised (only ~356 cards in the DOM at once) and most
+        // boards are 'Untitled', so title/index matching fails for the majority. A hard navigation
+        // to /me/whiteboards/{id} opens any board by id.
+        Console.Write("nav... ");
+        try
         {
-            await page.GotoAsync("https://whiteboard.cloud.microsoft",
-                new PageGotoOptions { Timeout = 30_000, WaitUntil = WaitUntilState.DOMContentLoaded });
-            await Task.Delay(3000);
+            await page.GotoAsync($"https://whiteboard.cloud.microsoft/me/whiteboards/{boardId}",
+                new PageGotoOptions { Timeout = 45_000, WaitUntil = WaitUntilState.DOMContentLoaded });
         }
-        else await Task.Delay(1000);
-
-        // DISMISS THE "GOT IT" NOTICE FIRST — it overlays the picker and blocks card clicks!
+        catch { }
+        await Task.Delay(1500);
+        // Dismiss the "Got it" notice if it overlays a freshly-loaded board.
         try
         {
             var gotItBtn = page.Locator("button:has-text('Got it')").First;
@@ -234,186 +237,10 @@ foreach (var boardId in boardIds)
             {
                 await gotItBtn.ClickAsync(new LocatorClickOptions { Timeout = 2000 });
                 Console.Write("dismissed-notice ");
-                await Task.Delay(600);
+                await Task.Delay(400);
             }
         }
         catch { }
-
-        // Step 2: Board cards have no board ID in DOM attributes.
-        // Strategy: sort boards by lastModifiedTime (same as picker) to get index, then click Nth card.
-        Console.Write("calc-index... ");
-
-        // Look up the board title so we can match the card by title (robust vs index math).
-        string? boardTitle = GetBoardTitle(boardId, BoardsDir);
-
-        bool clicked = false;
-
-        // Strategy 0 (preferred): find the picker card whose title matches, scroll to it, click it.
-        if (!string.IsNullOrWhiteSpace(boardTitle))
-        {
-            var titleEsc = boardTitle.Replace("\\", "\\\\").Replace("'", "\\'");
-            var titleClick = await page.EvaluateAsync<string?>($@"() => {{
-                const want = '{titleEsc}'.trim().toLowerCase();
-                if (!want) return null;
-                const cards = Array.from(document.querySelectorAll(
-                    '[role=""gridcell""], [role=""listitem""], [class*=""card""], [class*=""board""], [class*=""item""]'
-                )).filter(el => {{
-                    const bb = el.getBoundingClientRect();
-                    return bb.width > 20 && bb.width < window.innerWidth*0.8 && bb.height > 20 && bb.height < 600;
-                }});
-                for (const el of cards) {{
-                    const t = ((el.getAttribute('aria-label')||'') + ' ' + (el.textContent||'')).trim().toLowerCase();
-                    if (t.indexOf(want) >= 0) {{
-                        el.scrollIntoView({{ behavior: 'instant', block: 'center' }});
-                        return 'match';
-                    }}
-                }}
-                return null;
-            }}");
-            if (titleClick == "match")
-            {
-                await Task.Delay(800);
-                var boxJson2 = await page.EvaluateAsync<string?>($@"() => {{
-                    const want = '{titleEsc}'.trim().toLowerCase();
-                    const cards = Array.from(document.querySelectorAll(
-                        '[role=""gridcell""], [role=""listitem""], [class*=""card""], [class*=""board""], [class*=""item""]'
-                    )).filter(el => {{
-                        const bb = el.getBoundingClientRect();
-                        return bb.width > 20 && bb.width < window.innerWidth*0.8 && bb.height > 20 && bb.height < 600;
-                    }});
-                    for (const el of cards) {{
-                        const t = ((el.getAttribute('aria-label')||'') + ' ' + (el.textContent||'')).trim().toLowerCase();
-                        if (t.indexOf(want) >= 0) {{
-                            const bb = el.getBoundingClientRect();
-                            if (bb.top >= 0 && bb.top < window.innerHeight) {{
-                                return JSON.stringify({{ x: bb.left + bb.width*0.3, y: bb.top + bb.height*0.3 }});
-                            }}
-                        }}
-                    }}
-                    return null;
-                }}");
-                if (boxJson2 != null)
-                {
-                    var b2 = System.Text.Json.JsonDocument.Parse(boxJson2).RootElement;
-                    await page.Mouse.ClickAsync((float)b2.GetProperty("x").GetDouble(), (float)b2.GetProperty("y").GetDouble());
-                    clicked = true;
-                    Console.Write($"title-match('{boardTitle}') ");
-                }
-            }
-        }
-
-        // Load board sort order from the board list JSON files (fallback if title match failed)
-        int boardIndex = clicked ? -2 : GetBoardPickerIndex(boardId, BoardsDir);
-        if (!clicked) Console.Write($"idx={boardIndex} ");
-
-        if (!clicked && boardIndex >= 0)
-        {
-            // The picker uses lazy dimension assignment — off-screen cards have height=0.
-            // Strategy: scroll to approximate board position first, then click.
-            
-            // Step A: Find and scroll the card into viewport using scrollIntoView
-            var cardCount = await page.EvaluateAsync<string>($@"() => {{
-                const idx = {boardIndex};
-                const vw = window.innerWidth, vh = window.innerHeight;
-                const cards = Array.from(document.querySelectorAll(
-                    '[role=""gridcell""], [role=""listitem""], [class*=""card""], [class*=""board""], [class*=""item""]'
-                )).filter(el => {{
-                    if (!el.offsetWidth || !el.offsetHeight) return false;
-                    const bb = el.getBoundingClientRect();
-                    if (!(bb.width > 20 && bb.width < vw * 0.8 && bb.height > 20 && bb.height < 600)) return false;
-                    // Exclude the 'New whiteboard' create card (no board thumbnail; new/create/blank label)
-                    const lbl = ((el.getAttribute('aria-label')||'') + ' ' + (el.textContent||'')).toLowerCase();
-                    if (/new whiteboard|create new|blank|new board/.test(lbl)) return false;
-                    return true;
-                }});
-                if (idx >= cards.length) return 'not-found:' + cards.length;
-                cards[idx].scrollIntoView({{ behavior: 'instant', block: 'center' }});
-                return 'scrolled-to-' + idx + '-of-' + cards.length;
-            }}");
-            Console.Write($"{cardCount} ");
-            await Task.Delay(1000); // wait for scroll + render
-
-            // Step B: Get card viewport coordinates (now it should be centered in viewport)
-            var boxJson = await page.EvaluateAsync<string?>($@"() => {{
-                const idx = {boardIndex};
-                const vw = window.innerWidth, h = window.innerHeight;
-                const cards = Array.from(document.querySelectorAll(
-                    '[role=""gridcell""], [role=""listitem""], [class*=""card""], [class*=""board""], [class*=""item""]'
-                )).filter(el => {{
-                    if (!el.offsetWidth || !el.offsetHeight) return false;
-                    const bb = el.getBoundingClientRect();
-                    if (!(bb.width > 20 && bb.width < vw * 0.8 && bb.height > 20 && bb.height < 600)) return false;
-                    const lbl = ((el.getAttribute('aria-label')||'') + ' ' + (el.textContent||'')).toLowerCase();
-                    if (/new whiteboard|create new|blank|new board/.test(lbl)) return false;
-                    return true;
-                }});
-                const h2 = h;
-                for (const off of [0, 1, -1, 2, -2, 3, -3]) {{
-                    const adj = idx + off;
-                    if (adj < 0 || adj >= cards.length) continue;
-                    const bb = cards[adj].getBoundingClientRect();
-                    // Accept if top half of card is within viewport
-                    if (bb.top >= 0 && bb.top < h2 && bb.left >= 0 && bb.width > 20 && bb.height > 20 && bb.height < 600) {{
-                        return JSON.stringify({{
-                            x: bb.left + bb.width * 0.3,  // click left-centre (avoid overflow menu on right)
-                            y: bb.top  + bb.height * 0.3, // click upper-centre (avoid title/buttons at bottom)
-                            adj, total: cards.length,
-                            vpH: h2, bbTop: bb.top, bbH: bb.height
-                        }});
-                    }}
-                }}
-                return null;
-            }}");
-
-            if (boxJson != null)
-            {
-                var box = System.Text.Json.JsonDocument.Parse(boxJson).RootElement;
-                double cx = box.GetProperty("x").GetDouble();
-                double cy = box.GetProperty("y").GetDouble();
-                int adj  = box.GetProperty("adj").GetInt32();
-                int tot  = box.GetProperty("total").GetInt32();
-                double bbTop = box.GetProperty("bbTop").GetDouble();
-                double bbH   = box.GetProperty("bbH").GetDouble();
-                Console.Write($"real-click at ({cx:F0},{cy:F0}) card={adj}/{tot} bbTop={bbTop:F0} bbH={bbH:F0} ");
-                await page.Mouse.ClickAsync((float)cx, (float)cy);
-                clicked = true;
-            }
-            else
-            {
-                Console.Write("card-not-in-viewport ");
-            }
-        }
-
-        if (!clicked)
-        {
-            // Fallback: navigate via URL (board may not be visible or index unknown).
-            // Deep-links sometimes land on the picker until the SPA processes the wbid,
-            // so wait for network idle, and if we're still on the picker, reload once.
-            Console.Write("direct-nav-fallback... ");
-            try
-            {
-                await page.GotoAsync($"https://whiteboard.cloud.microsoft/?wbid={boardId}",
-                    new PageGotoOptions { Timeout = 45_000, WaitUntil = WaitUntilState.NetworkIdle });
-            }
-            catch { }
-            await Task.Delay(3000);
-            // If the picker is still showing (many SVGs, no big canvas), force a reload of the deep-link.
-            try
-            {
-                var stillPicker = await page.EvaluateAsync<bool>(@"() => {
-                    let bigCanvas = 0;
-                    for (const c of document.querySelectorAll('canvas')) if (c.width > 200 || c.height > 200) bigCanvas++;
-                    return bigCanvas === 0 && document.querySelectorAll('svg').length > 25;
-                }");
-                if (stillPicker)
-                {
-                    Console.Write("reload ");
-                    try { await page.ReloadAsync(new PageReloadOptions { Timeout = 45_000, WaitUntil = WaitUntilState.NetworkIdle }); } catch { }
-                    await Task.Delay(3000);
-                }
-            }
-            catch { }
-        }
 
         // Step 3: Wait for board to open — SVG count drops from ~60 to small, or canvas appears
         bool boardIsOpen = false;
