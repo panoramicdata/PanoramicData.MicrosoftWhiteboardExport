@@ -242,27 +242,6 @@ foreach (var boardId in boardIds)
         }
         catch { }
 
-        // Blank/empty boards auto-open a "Templates" (new-whiteboard) dialog that covers the
-        // canvas. If a modal dialog is present, close it so we capture the clean blank board
-        // instead of the template picker.
-        try
-        {
-            var hasDialog = await page.EvaluateAsync<bool>(@"() => !!document.querySelector('[role=""dialog""], [class*=""templatePicker""], [class*=""TemplatePicker""]')");
-            if (hasDialog)
-            {
-                bool closed = false;
-                var closeBtn = page.Locator("[role='dialog'] button[aria-label*='Close' i], [role='dialog'] button[title*='Close' i], button[aria-label*='Close dialog' i]").First;
-                if (await closeBtn.CountAsync() > 0)
-                {
-                    try { await closeBtn.ClickAsync(new LocatorClickOptions { Timeout = 2000 }); closed = true; } catch { }
-                }
-                if (!closed) { try { await page.Keyboard.PressAsync("Escape"); } catch { } }
-                Console.Write("closed-dialog ");
-                await Task.Delay(600);
-            }
-        }
-        catch { }
-
         // Step 3: Wait for board to open — SVG count drops from ~60 to small, or canvas appears
         bool boardIsOpen = false;
         for (int tries = 0; tries < 80 && !boardIsOpen; tries++)
@@ -1000,6 +979,23 @@ foreach (var boardId in boardIds)
         }
         catch (Exception ex) { Console.Write($"[dom-err:{ex.Message[..Math.Min(20,ex.Message.Length)]}] "); }
 
+        // ── Close the "Templates" library dialog on blank boards ──────────
+        // Blank/empty boards auto-open the template hub (an ms-Modal/ms-Dialog) that covers the
+        // canvas. By this point it is reliably present if it's going to appear, so close it via
+        // its close button (aria "Close the template library") so we capture a clean blank board.
+        try
+        {
+            var closeBtn = page.Locator("button.ms-Dialog-button--close, button[aria-label*='Close the template' i], button[aria-label*='template library' i]").First;
+            if (await closeBtn.CountAsync() > 0)
+            {
+                try { await closeBtn.ClickAsync(new LocatorClickOptions { Timeout = 2000 }); }
+                catch { try { await page.Keyboard.PressAsync("Escape"); } catch { } }
+                Console.Write("closed-dialog ");
+                await Task.Delay(600);
+            }
+        }
+        catch { }
+
         // ── Screenshot (PNG) ──────────────────────────────────────────────
         // Hide specific chrome by class (identified via chromeProbe): top app/shell bar,
         // 'view all' app bar, retirement message banner, and bottom tools dock. Also hide any
@@ -1010,7 +1006,7 @@ foreach (var boardId in boardIds)
                 '[class*=""appBar""]', '[class*=""appBarContainer""]',
                 '[class*=""boardPickerMessageBanner""]', '[class*=""ms-MessageBar""]',
                 '[class*=""toolsDockStack""]', '[class*=""toolbar""]', '[class*=""ribbon""]',
-                '[class*=""toast""]', '[class*=""dialog""]',
+                '[class*=""toast""]', '[class*=""dialog""]', '[class*=""Dialog""]', '[class*=""Modal""]',
                 '[class*=""canvasControl""]', '[class*=""statusBar""]',
                 '[aria-label*=""Zoom""]', '[aria-label*=""zoom""]'
             ];
