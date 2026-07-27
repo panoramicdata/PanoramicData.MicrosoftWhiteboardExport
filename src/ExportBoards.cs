@@ -386,11 +386,33 @@ foreach (var boardId in boardIds)
 
         if (!clicked)
         {
-            // Fallback: navigate via URL (board may not be visible or index unknown)
+            // Fallback: navigate via URL (board may not be visible or index unknown).
+            // Deep-links sometimes land on the picker until the SPA processes the wbid,
+            // so wait for network idle, and if we're still on the picker, reload once.
             Console.Write("direct-nav-fallback... ");
-            await page.GotoAsync($"https://whiteboard.cloud.microsoft/?wbid={boardId}",
-                new PageGotoOptions { Timeout = 30_000, WaitUntil = WaitUntilState.DOMContentLoaded });
-            await Task.Delay(2000);
+            try
+            {
+                await page.GotoAsync($"https://whiteboard.cloud.microsoft/?wbid={boardId}",
+                    new PageGotoOptions { Timeout = 45_000, WaitUntil = WaitUntilState.NetworkIdle });
+            }
+            catch { }
+            await Task.Delay(3000);
+            // If the picker is still showing (many SVGs, no big canvas), force a reload of the deep-link.
+            try
+            {
+                var stillPicker = await page.EvaluateAsync<bool>(@"() => {
+                    let bigCanvas = 0;
+                    for (const c of document.querySelectorAll('canvas')) if (c.width > 200 || c.height > 200) bigCanvas++;
+                    return bigCanvas === 0 && document.querySelectorAll('svg').length > 25;
+                }");
+                if (stillPicker)
+                {
+                    Console.Write("reload ");
+                    try { await page.ReloadAsync(new PageReloadOptions { Timeout = 45_000, WaitUntil = WaitUntilState.NetworkIdle }); } catch { }
+                    await Task.Delay(3000);
+                }
+            }
+            catch { }
         }
 
         // Step 3: Wait for board to open — SVG count drops from ~60 to small, or canvas appears
@@ -1159,13 +1181,36 @@ foreach (var boardId in boardIds)
         await Task.Delay(300);
         // Viewport screenshot (chrome hidden above). Element-level capture of the canvas
         // viewport was unreliable — it grabbed a transparent/white interaction overlay.
-        await page.ScreenshotAsync(new PageScreenshotOptions
+        // Capture to a byte buffer (not a Path) so the browser capture is decoupled from disk
+        // I/O — writing straight to a slow/synced folder (e.g. OneDrive) can otherwise hang the
+        // screenshot call. Generous timeout + one retry; degrade gracefully so a slow board
+        // still keeps its vector SVG instead of failing the whole board.
+        byte[]? shotBytes = null;
+        for (int attempt = 0; attempt < 2 && shotBytes == null; attempt++)
         {
-            FullPage = false, Type = ScreenshotType.Png,
-            Path = Path.Combine(boardDir, "board-screenshot.png")
-        });
+            try
+            {
+                shotBytes = await page.ScreenshotAsync(new PageScreenshotOptions
+                {
+                    FullPage = false, Type = ScreenshotType.Png, Timeout = 60_000
+                });
+            }
+            catch (Exception shotEx)
+            {
+                Console.Write($" [shot-retry:{shotEx.Message[..Math.Min(15, shotEx.Message.Length)]}]");
+                try { await page.EvaluateAsync("() => window.scrollTo(0, 0)"); } catch { }
+                await Task.Delay(1500);
+            }
+        }
+        bool shotOk = shotBytes != null;
+        if (shotOk)
+        {
+            try { File.WriteAllBytes(Path.Combine(boardDir, "board-screenshot.png"), shotBytes!); }
+            catch { shotOk = false; }
+        }
         // Crop the uniform white margins (top/bottom) left where hidden chrome preserved layout.
         // The board background is coloured, so any fully-white edge rows are chrome and safe to trim.
+        if (shotOk)
         try
         {
             var shotPath = Path.Combine(boardDir, "board-screenshot.png");
@@ -1199,7 +1244,7 @@ foreach (var boardId in boardIds)
             if (croppedBytes != null) File.WriteAllBytes(shotPath, croppedBytes);
         }
         catch { /* keep uncropped screenshot on any failure */ }
-        Console.Write($"{resultType} + screenshot✓");
+        Console.Write(shotOk ? $"{resultType} + screenshot✓" : $"{resultType} + screenshot✗(skipped)");
 
         // ── Embed screenshot PNG as hidden base64 layer in board-canvas.svg ─
         var canvasSvgPath = Path.Combine(boardDir, "board-canvas.svg");
