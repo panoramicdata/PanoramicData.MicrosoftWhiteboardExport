@@ -42,7 +42,8 @@ Directory.CreateDirectory(outDir);
 
 var boardIds = Directory.GetDirectories(BoardsDir)
     .Select(Path.GetFileName)
-    .Where(id => single == null || id == single)
+    .Where(id => !string.IsNullOrEmpty(id) && (single == null || id == single))
+    .Select(id => id!)
     .OrderBy(id => id)
     .ToList();
 
@@ -200,7 +201,7 @@ int ok = 0, failed = 0, skipped = 0;
 
 foreach (var boardId in boardIds)
 {
-    var boardDir = Path.Combine(outDir, boardId!);
+    var boardDir = Path.Combine(outDir, boardId);
     Directory.CreateDirectory(boardDir); // ensure folder exists (new boards won't have one)
 
     // Skip if already done (has a board-canvas.png or board-canvas.svg)
@@ -1377,61 +1378,6 @@ Console.WriteLine();
 Console.WriteLine("Next: dotnet run WhiteboardToSvg.cs -- --redo");
 
 return 0;
-
-// Look up a board's title from the cached board list JSON files.
-static string? GetBoardTitle(string boardId, string boardsDir)
-{
-    var exportsDir = Path.GetDirectoryName(boardsDir)!;
-    foreach (var f in Directory.GetFiles(exportsDir, "boards-list*.json"))
-    {
-        try
-        {
-            var j = System.Text.Json.JsonDocument.Parse(File.ReadAllText(f));
-            if (j.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array) continue;
-            foreach (var item in j.RootElement.EnumerateArray())
-            {
-                if (item.TryGetProperty("id", out var idEl) && idEl.GetString() == boardId
-                    && item.TryGetProperty("title", out var tEl) && tEl.ValueKind == System.Text.Json.JsonValueKind.String)
-                {
-                    var t = tEl.GetString();
-                    if (!string.IsNullOrWhiteSpace(t)) return t;
-                }
-            }
-        }
-        catch { }
-    }
-    return null;
-}
-
-static int GetBoardPickerIndex(string boardId, string boardsDir)
-{
-    // Load board lists and sort by lastModifiedTime descending (same as the picker's sort order)
-    var allBoards = new List<(string Id, DateTime Modified)>();
-    var exportsDir = Path.GetDirectoryName(boardsDir)!;
-    foreach (var f in Directory.GetFiles(exportsDir, "boards-list*.json"))
-    {
-        try
-        {
-            var j = System.Text.Json.JsonDocument.Parse(File.ReadAllText(f));
-            if (j.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array) continue;
-            foreach (var item in j.RootElement.EnumerateArray())
-            {
-                var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
-                var modified = item.TryGetProperty("lastModifiedTime", out var modEl)
-                    && DateTime.TryParse(modEl.GetString(), out var dt) ? dt : DateTime.MinValue;
-                if (!string.IsNullOrEmpty(id))
-                    allBoards.Add((id, modified));
-            }
-        }
-        catch { }
-    }
-    if (allBoards.Count == 0) return -1;
-    // Deduplicate, sort descending by lastModifiedTime
-    var sorted = allBoards.GroupBy(b => b.Id).Select(g => g.OrderByDescending(b => b.Modified).First())
-        .OrderByDescending(b => b.Modified).ToList();
-    var idx = sorted.FindIndex(b => b.Id == boardId);
-    return idx; // 0-based position in the picker
-}
 
 record ExtractResult(string Type, string? Content, double Width, double Height);
 

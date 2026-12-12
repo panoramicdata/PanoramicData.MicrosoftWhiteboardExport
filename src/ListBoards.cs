@@ -255,7 +255,10 @@ var listEndpoints = new[]
     $"https://whiteboard.microsoft.com/api/v1/whiteboards",
 };
 
-foreach (var tok in bearerTokens)
+// Snapshot the list: the context.Request handler may still add tokens on
+// background requests while we're awaiting inside this loop, which would
+// otherwise throw "Collection was modified" mid-enumeration.
+foreach (var tok in bearerTokens.ToList())
 {
     using var http2 = new HttpClient();
     http2.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", tok);
